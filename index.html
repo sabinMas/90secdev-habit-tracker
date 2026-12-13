@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#111827">
+<title>Habit Streak Tracker</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card-2: #273449;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #22c55e;
+    --accent-dim: #166534;
+    --border: #334155;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 20px 16px 60px;
+    max-width: 560px;
+    margin: 0 auto;
+  }
+  header { text-align: center; margin-bottom: 22px; }
+  header h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  header p { color: var(--muted); margin: 0; font-size: 0.85rem; }
+
+  .add-row { display: flex; gap: 8px; margin-bottom: 22px; }
+  .add-row input {
+    flex: 1; min-width: 0;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 13px 14px;
+    border-radius: 12px;
+    font-size: 1rem;
+  }
+  .add-row input:focus { outline: none; border-color: var(--accent); }
+  .add-row button {
+    background: var(--accent);
+    color: #04210f;
+    border: none;
+    border-radius: 12px;
+    padding: 0 18px;
+    font-size: 1.3rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .add-row button:active { transform: scale(0.96); }
+
+  #list { display: flex; flex-direction: column; gap: 14px; }
+
+  .habit {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px;
+  }
+  .habit-top { display: flex; align-items: center; gap: 12px; }
+  .habit-info { flex: 1; min-width: 0; }
+  .habit-name {
+    font-size: 1.05rem; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .habit-streak { color: var(--muted); font-size: 0.82rem; margin-top: 2px; }
+  .habit-streak b { color: var(--accent); }
+
+  .check {
+    flex-shrink: 0;
+    width: 52px; height: 52px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    background: var(--card-2);
+    color: var(--muted);
+    font-size: 1.4rem;
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: transform .12s ease;
+  }
+  .check:active { transform: scale(0.9); }
+  .check.done {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #04210f;
+  }
+
+  .grid { display: flex; gap: 6px; margin-top: 14px; }
+  .cell {
+    flex: 1;
+    aspect-ratio: 1 / 1;
+    border-radius: 8px;
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    font-size: 0.6rem;
+    color: var(--muted);
+    gap: 2px;
+  }
+  .cell.filled { background: var(--accent); border-color: var(--accent); color: #04210f; }
+  .cell.today { box-shadow: 0 0 0 2px var(--text); }
+  .cell .dow { font-weight: 700; }
+
+  .del {
+    background: none; border: none; color: var(--muted);
+    cursor: pointer; font-size: 1.1rem; padding: 6px; line-height: 1;
+  }
+  .del:hover { color: var(--danger); }
+
+  .empty { text-align: center; color: var(--muted); padding: 40px 10px; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>🔥 Habit Streak Tracker</h1>
+    <p>Check in every day. Keep the streak alive.</p>
+  </header>
+
+  <div class="add-row">
+    <input id="newHabit" type="text" placeholder="New habit, e.g. Drink water" maxlength="40" autocomplete="off">
+    <button id="addBtn" aria-label="Add habit">+</button>
+  </div>
+
+  <div id="list"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "habit-tracker-v1";
+
+  // ---- date helpers (local time, date-only keys) ----
+  function dayKey(d) {
+    var y = d.getFullYear();
+    var m = String(d.getMonth() + 1).padStart(2, "0");
+    var day = String(d.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + day;
+  }
+  function addDays(d, n) {
+    var r = new Date(d);
+    r.setDate(r.getDate() + n);
+    return r;
+  }
+  // "Now" is overridable for testing: set window.__TEST_TODAY = "2026-12-20"
+  // (or a Date) to simulate a different day without waiting for the clock.
+  function getNow() {
+    var t = window.__TEST_TODAY;
+    if (typeof t === "string") return new Date(t + "T12:00:00"); // noon avoids DST/midnight edges
+    if (t instanceof Date) return new Date(t);
+    return new Date();
+  }
+  function todayKey() { return dayKey(getNow()); }
+
+  // ---- state ----
+  var habits = load();
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      var data = JSON.parse(raw);
+      if (!Array.isArray(data)) return [];
+      // normalize
+      return data.map(function (h) {
+        return {
+          id: h.id || String(Date.now()) + Math.random().toString(36).slice(2),
+          name: String(h.name || "Untitled"),
+          days: (h.days && typeof h.days === "object") ? h.days : {}
+        };
+      });
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(habits));
+    } catch (e) {
+      /* storage full or blocked; keep running in-memory */
+    }
+  }
+
+  // ---- streak: count consecutive checked days ending today (or yesterday) ----
+  // A fully missed day resets the streak to 0, because the backward walk stops
+  // at the first day with no check. Today being blank is NOT a miss (the day
+  // isn't over), so we start from yesterday in that case.
+  function currentStreak(habit) {
+    var start = getNow();
+    if (!habit.days[dayKey(start)]) start = addDays(start, -1);
+    var count = 0;
+    while (habit.days[dayKey(start)]) { // stops -> reset, the moment a day is unchecked
+      count++;
+      start = addDays(start, -1);
+    }
+    return count;
+  }
+
+  // ---- rendering ----
+  var list = document.getElementById("list");
+  var DOW = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+  function render() {
+    list.innerHTML = "";
+
+    if (habits.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No habits yet. Add one above to get started.";
+      list.appendChild(empty);
+      return;
+    }
+
+    var tKey = todayKey();
+
+    habits.forEach(function (habit) {
+      var card = document.createElement("div");
+      card.className = "habit";
+
+      var top = document.createElement("div");
+      top.className = "habit-top";
+
+      var info = document.createElement("div");
+      info.className = "habit-info";
+
+      var name = document.createElement("div");
+      name.className = "habit-name";
+      name.textContent = habit.name;
+
+      var streakEl = document.createElement("div");
+      streakEl.className = "habit-streak";
+      var s = currentStreak(habit);
+      streakEl.innerHTML = "Current streak: <b>" + s + "</b> day" + (s === 1 ? "" : "s");
+
+      info.appendChild(name);
+      info.appendChild(streakEl);
+
+      var del = document.createElement("button");
+      del.className = "del";
+      del.innerHTML = "🗑";
+      del.title = "Delete habit";
+      del.addEventListener("click", function () {
+        if (confirm('Delete "' + habit.name + '"? This removes its history.')) {
+          habits = habits.filter(function (h) { return h.id !== habit.id; });
+          save();
+          render();
+        }
+      });
+
+      var check = document.createElement("button");
+      var doneToday = !!habit.days[tKey];
+      check.className = "check" + (doneToday ? " done" : "");
+      check.innerHTML = doneToday ? "✓" : "○";
+      check.setAttribute("aria-label", doneToday ? "Checked off for today" : "Check off for today");
+      check.addEventListener("click", function () {
+        if (habit.days[tKey]) {
+          delete habit.days[tKey];
+        } else {
+          habit.days[tKey] = true;
+        }
+        save();
+        render();
+      });
+
+      top.appendChild(info);
+      top.appendChild(del);
+      top.appendChild(check);
+
+      var grid = document.createElement("div");
+      grid.className = "grid";
+      // last 7 days, oldest -> today
+      for (var i = 6; i >= 0; i--) {
+        var d = addDays(getNow(), -i);
+        var k = dayKey(d);
+        var cell = document.createElement("div");
+        cell.className = "cell" +
+          (habit.days[k] ? " filled" : "") +
+          (k === tKey ? " today" : "");
+        var dow = document.createElement("span");
+        dow.className = "dow";
+        dow.textContent = DOW[d.getDay()];
+        var num = document.createElement("span");
+        num.textContent = d.getDate();
+        cell.appendChild(dow);
+        cell.appendChild(num);
+        grid.appendChild(cell);
+      }
+
+      card.appendChild(top);
+      card.appendChild(grid);
+      list.appendChild(card);
+    });
+  }
+
+  // ---- add habit ----
+  var input = document.getElementById("newHabit");
+  var addBtn = document.getElementById("addBtn");
+
+  function addHabit() {
+    var val = input.value.trim();
+    if (!val) return;
+    habits.push({
+      id: String(Date.now()) + Math.random().toString(36).slice(2),
+      name: val,
+      days: {}
+    });
+    input.value = "";
+    save();
+    render();
+    input.focus();
+  }
+
+  addBtn.addEventListener("click", addHabit);
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") addHabit();
+  });
+
+  // ---- test helpers (open the console and call window.habitTest.*) ----
+  window.habitTest = {
+    setToday: function (str) {          // pretend it's a given day: habitTest.setToday("2026-12-20")
+      window.__TEST_TODAY = str || null;
+      render();
+    },
+    realToday: function () {            // go back to the real clock
+      window.__TEST_TODAY = null;
+      render();
+    },
+    seedDays: function (index, keys) {  // mark specific days done: habitTest.seedDays(0, ["2026-12-11","2026-12-13"])
+      var h = habits[index];
+      if (!h) return "no habit at index " + index;
+      (keys || []).forEach(function (k) { h.days[k] = true; });
+      save(); render();
+      return habitTest.streak(index);
+    },
+    streak: function (index) {          // read the computed streak
+      return habits[index] ? currentStreak(habits[index]) : null;
+    },
+    reset: function () {                // wipe everything
+      habits = []; save(); render();
+    }
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>
